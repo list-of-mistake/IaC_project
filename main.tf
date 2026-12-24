@@ -1,0 +1,102 @@
+terraform {
+  required_providers {
+    yandex = {
+      source = "yandex-cloud/yandex"
+    }
+  }
+}
+
+provider "yandex" {
+  cloud_id = "b1g99dmjfjj6ckghn547"
+  folder_id = "b1gvpss0vm7sugkp8gts"
+  zone = "ru-central1-d" # Зона доступности по умолчанию
+}
+
+# Облачная сеть
+resource "yandex_vpc_network" "network-1" {
+  name = "k8s-network"
+}
+
+# Подсеть
+resource "yandex_vpc_subnet" "subnet-1" {
+  name           = "k8s-subnet"
+  zone           = "ru-central1-d"
+  network_id     = yandex_vpc_network.network-1.id
+  v4_cidr_blocks = ["192.168.10.0/24"]
+}
+
+resource "yandex_vpc_subnet" "subnet-2" {
+  name   = "k8s-subnet-a"
+  zone   = "ru-central1-a"
+  network_id  = yandex_vpc_network.network-1.id
+  v4_cidr_blocks = ["192.168.20.0/24"]
+}
+
+# Загрузочный диск для Control Plane (20 ГБ)
+resource "yandex_compute_disk" "boot-disk-cp" {
+  name     = "boot-disk-cp"
+  type     = "network-hdd"
+  zone     = "ru-central1-d"
+  size     = "20"
+  image_id = "fd837n64isqsu1o0rqfn"
+}
+
+# Загрузочный диск для Worker (20 ГБ)
+resource "yandex_compute_disk" "boot-disk-worker" {
+  name     = "boot-disk-worker"
+  type     = "network-hdd"
+  zone     = "ru-central1-a"
+  size     = "20"
+  image_id = "fd837n64isqsu1o0rqfn" 
+}
+
+# Виртуальная машина 1: Control Plane (2 vCPU, 4 ГБ RAM)
+resource "yandex_compute_instance" "cp-vm" {
+  name        = "k8s-control-plane"
+  platform_id = "standard-v3"
+  zone = "ru-central1-d"
+  resources {
+    cores  = 2
+    memory = 4
+  }
+  boot_disk {
+    disk_id = yandex_compute_disk.boot-disk-cp.id
+  }
+  network_interface {
+    subnet_id = yandex_vpc_subnet.subnet-1.id
+    nat       = true # Публичный IP-адрес
+  }
+  metadata = {
+    ssh-keys = "ubuntu:${file("/home/vboxuser/.ssh/id_rsa.pub")}" # Путь к вашему публичному SSH-ключу
+  }
+}
+
+# Виртуальная машина 2: Worker (2 vCPU, 4 ГБ RAM)
+resource "yandex_compute_instance" "worker-vm" {
+  name        = "k8s-worker"
+  platform_id = "standard-v3"
+  zone = "ru-central1-a"
+  resources {
+    cores  = 2
+    memory = 4
+  }
+  boot_disk {
+    disk_id = yandex_compute_disk.boot-disk-worker.id
+  }
+  network_interface {
+    subnet_id = yandex_vpc_subnet.subnet-2.id
+    nat       = true
+  }
+  metadata = {
+    ssh-keys = "ubuntu:${file("/home/vboxuser/.ssh/id_rsa.pub")}"
+  }
+}
+
+# Вывод внешних IP-адресов созданных ВМ
+output "cp_external_ip" {
+  value = yandex_compute_instance.cp-vm.network_interface.0.nat_ip_address
+}
+
+output "worker_external_ip" {
+  value = yandex_compute_instance.worker-vm.network_interface.0.nat_ip_address
+}
