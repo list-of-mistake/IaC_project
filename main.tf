@@ -32,6 +32,25 @@ resource "yandex_vpc_subnet" "subnet-2" {
   v4_cidr_blocks = ["192.168.20.0/24"]
 }
 
+#security group
+resource "yandex_vpc_security_group" "ssh-sg" {
+  name		= "ssh-sg"
+  network_id	= yandex_vpc_network.network-1.id
+
+  ingress {
+    protocol	= "TCP"
+    description = "SSH"
+    v4_cidr_blocks = ["0.0.0.0/0"]
+    port	= 22
+  }
+
+  egress {
+    protocol	= "ANY"
+    description = "any"
+    v4_cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+
 # Загрузочный диск для Control Plane (20 ГБ)
 resource "yandex_compute_disk" "boot-disk-cp" {
   name     = "boot-disk-cp"
@@ -65,9 +84,12 @@ resource "yandex_compute_instance" "cp-vm" {
   network_interface {
     subnet_id = yandex_vpc_subnet.subnet-1.id
     nat       = true # Публичный IP-адрес
+    security_group_ids = [yandex_vpc_security_group.ssh-sg.id]
   }
   metadata = {
-    ssh-keys = "ubuntu:${file("/home/vboxuser/.ssh/id_rsa.pub")}" # Путь к вашему публичному SSH-ключу
+    user-data = templatefile("${path.module}/cloud-config.tpl", {
+    ssh_public_key = trimspace(file("/home/vboxuser/.ssh/id_rsa.pub")) # Путь к вашему публичному SSH-ключу
+  })
   }
 }
 
@@ -86,9 +108,12 @@ resource "yandex_compute_instance" "worker-vm" {
   network_interface {
     subnet_id = yandex_vpc_subnet.subnet-2.id
     nat       = true
+    security_group_ids = [yandex_vpc_security_group.ssh-sg.id]
   }
   metadata = {
-    ssh-keys = "ubuntu:${file("/home/vboxuser/.ssh/id_rsa.pub")}"
+    user-data = templatefile("${path.module}/cloud-config.tpl", {
+    ssh_public_key = trimspace(file("/home/vboxuser/.ssh/id_rsa.pub")) # Путь к вашему публичному SSH-ключу
+  })
   }
 }
 
