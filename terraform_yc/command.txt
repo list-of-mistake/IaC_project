@@ -1,4 +1,4 @@
-ssh ubuntu@{ip}
+ssh -v -i  ~/.ssh/id_rsa ubuntu@{ip}
 
 
 export YC_TOKEN=$(yc iam create-token --impersonate-service-account-id <service_account_ID>)

@@ -1,0 +1,165 @@
+---
+- name: Prepare Kubernetes nodes (Docker, packages, users)
+  hosts: k8s_cluster
+  become: yes
+
+  handlers:
+    - name: restart containerd
+      systemd:
+        name: containerd
+        state: restarted
+
+    - name: restart docker
+      systemd:
+        name: docker
+        state: restarted
+
+  tasks:
+    # 1. Обновление пакетов
+    - name: Update apt cache and upgrade packages
+      apt:
+        update_cache: yes
+        upgrade: dist
+        cache_valid_time: 3600
+
+    # 2. Предварительные пакеты
+    - name: Install prerequisite packages
+      apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gnupg
+          - lsb-release
+          - software-properties-common
+        state: present
+
+    # 3. Добавление GPG-ключа и репозитория Docker (современный способ для Ubuntu 22.04)
+    - name: Create directory for Docker apt keyring
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: '0755'
+
+    - name: Add Docker GPG key
+      get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: '0644'
+
+    - name: Add Docker repository
+      apt_repository:
+        repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+        state: present
+        update_cache: yes
+
+    # 4. Установка Docker Engine и containerd (как CRI)
+    - name: Install Docker Engine and related packages
+      apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+
+    # 5. Включение и запуск Docker и containerd
+    - name: Ensure Docker and containerd services are running and enabled
+      systemd:
+        name: "{{ item }}"
+        state: started
+        enabled: yes
+      loop:
+        - docker
+        - containerd
+
+    # 6. Настройка containerd для Kubernetes (SystemdCgroup = true)
+    - name: Check if containerd config exists
+      stat:
+        path: /etc/containerd/config.toml
+      register: containerd_config
+
+    - name: Generate default containerd config
+      shell: containerd config default > /etc/containerd/config.toml
+      when: not containerd_config.stat.exists
+
+    - name: Set SystemdCgroup to true in containerd config
+      replace:
+        path: /etc/containerd/config.toml
+        regexp: 'SystemdCgroup = false'
+        replace: 'SystemdCgroup = true'
+      notify: restart containerd
+
+    # 7. Создание пользователей developer и admin
+    - name: Create users developer and admin
+      user:
+        name: "{{ item.name }}"
+        shell: /bin/bash
+        create_home: yes
+        groups: "{{ item.groups }}"
+        append: yes
+      loop:
+        - { name: 'developer', groups: 'docker' }
+        - { name: 'admin', groups: 'docker,sudo' }
+
+    # 8. Настройка беспарольного sudo для admin (по желанию, чтобы администратор мог управлять системой)
+    - name: Configure passwordless sudo for admin
+      copy:
+        dest: /etc/sudoers.d/90-admin-nopasswd
+        content: "admin ALL=(ALL) NOPASSWD:ALL\n"
+        mode: '0440'
+        validate: 'visudo -cf %s'
+
+    # 9. Добавление SSH-ключа локального пользователя новым пользователям
+    - name: Ensure .ssh directory exists for developer and admin
+      file:
+        path: "/home/{{ item }}/.ssh"
+        state: directory
+        owner: "{{ item }}"
+        group: "{{ item }}"
+        mode: '0700'
+      loop:
+        - developer
+        - admin
+
+    - name: Add authorized SSH key for developer and admin
+      authorized_key:
+        user: "{{ item }}"
+        state: present
+        key: "{{ lookup('file', '/home/vboxuser/.ssh/id_rsa.pub') }}"
+      loop:
+        - developer
+        - admin
+
+
+ # 10. Подготовкакаталога .kube и копирование kubeconfig (выполнится, когда K8S будет установлен)
+    - name: Check if Kubernetes admin.conf exists
+      stat:
+        path: /etc/kubernetes/admin.conf
+      register: kubeconfig_stat
+
+    - name: Create .kube directory for developer and admin
+      file:
+        path: "/home/{{ item }}/.kube"
+        state: directory
+        owner: "{{ item }}"
+        group: "{{ item }}"
+        mode: '0755'
+      loop:
+        - developer
+        - admin
+      when: kubeconfig_stat.stat.exists
+
+    - name: Copy kubeconfig to developer and admin
+      copy:
+        src: /etc/kubernetes/admin.conf
+        dest: "/home/{{ item }}/.kube/config"
+        remote_src: yes
+        owner: "{{ item }}"
+        group: "{{ item }}"
+        mode: '0600'
+      loop:
+        - developer
+        - admin
+      when: kubeconfig_stat.stat.exists

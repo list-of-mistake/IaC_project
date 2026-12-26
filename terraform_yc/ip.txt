@@ -1,0 +1,2 @@
+cp_external_ip = "153.51.191.175"
+worker_external_ip = "89.169.157.106"
