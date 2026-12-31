@@ -37,6 +37,12 @@ resource "yandex_vpc_subnet" "subnet-2" {
 resource "yandex_vpc_security_group" "ssh-sg" {
   name		= "ssh-sg"
   network_id	= yandex_vpc_network.network-1.id
+  ingress {
+    protocol	= "UDP"
+    description	= "Flannel VXLAN"
+    v4_cidr_blocks = ["0.0.0.0/0"]
+    port	= 8472
+  }
 
   ingress {
     protocol	= "TCP"

@@ -1,0 +1,131 @@
+---
+- name: Build Docker images and load into containerd on worker
+  hosts: workers
+  become: yes
+
+  vars:
+    app_src_dir: "/tmp/todo-app-src"
+
+  tasks:
+    - name: Ensure app source directory is clean
+      ansible.builtin.file:
+        path: "{{ app_src_dir }}"
+        state: absent
+
+    - name: Create app source directory
+      ansible.builtin.file:
+        path: "{{ app_src_dir }}"
+        state: directory
+        mode: '0755'
+
+    - name: Copy application source to worker
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../app/app/"
+        dest: "{{ app_src_dir }}/"
+        mode: preserve
+
+    - name: Replace localhost:5000 in frontend/app.js with relative path
+      ansible.builtin.replace:
+        path: "{{ app_src_dir }}/frontend/app.js"
+        regexp: 'http://localhost:5000'
+        replace: ''
+
+    - name: Build db image
+      ansible.builtin.command:
+        cmd: docker build -t todo-db:1.0 .
+        chdir: "{{ app_src_dir }}/db"
+
+    - name: Build backend image
+      ansible.builtin.command:
+        cmd: docker build -t todo-backend:1.0 .
+        chdir: "{{ app_src_dir }}/backend"
+
+    - name: Build frontend image
+      ansible.builtin.command:
+        cmd: docker build -t todo-frontend:1.0 .
+        chdir: "{{ app_src_dir }}/frontend"
+
+    - name: Save all images into archive
+      ansible.builtin.shell: |
+        docker save todo-db:1.0 todo-backend:1.0 todo-frontend:1.0 | gzip > /tmp/todo-images.tar.gz
+      changed_when: true
+
+    - name: Fetch images archive to local machine
+      ansible.builtin.fetch:
+        src: /tmp/todo-images.tar.gz
+        dest: /tmp/todo-images.tar.gz
+        flat: yes
+
+- name: Import Docker images into containerd on all nodes
+  hosts: k8s_cluster
+  become: yes
+
+  tasks:
+    - name: Copy images archive to all nodes
+      ansible.builtin.copy:
+        src: /tmp/todo-images.tar.gz
+        dest: /tmp/todo-images.tar.gz
+        mode: '0644'
+
+    - name: Import images into containerd k8s.io namespace
+      ansible.builtin.shell: |
+        gunzip -c /tmp/todo-images.tar.gz | ctr -n k8s.io images import -
+      changed_when: true
+
+- name: Apply Kubernetes manifests
+  hosts: control_plane
+  become: yes
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+
+  tasks:
+    - name: Wait for Flannel pods Ready before deploying app
+      ansible.builtin.command:
+        cmd: kubectl wait --for=condition=Ready pods -l app=flannel -n kube-flannel --timeout=180s
+
+    - name: Wait for all nodes Ready
+      ansible.builtin.command:
+        cmd: kubectl wait --for=condition=Ready nodes --all --timeout=180s
+
+    - name: Remove network-unavailable taint from workers if present
+      ansible.builtin.shell: |
+        for node in $(kubectl get nodes -l '!node-role.kubernetes.io/control-plane' -o jsonpath='{.items[*].metadata.name}'); do
+          kubectl taint nodes "$node" node.kubernetes.io/network-unavailable:NoSchedule- --ignore-not-found || true
+        done
+      changed_when: false
+
+    - name: Copy K8S manifests to control plane
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../k8s/"
+        dest: /tmp/k8s-manifests/
+        mode: preserve
+
+    - name: Apply namespace first
+      ansible.builtin.command:
+        cmd: kubectl apply -f /tmp/k8s-manifests/namespace.yaml
+
+    - name: Apply all application manifests
+      ansible.builtin.command:
+        cmd: kubectl apply -f /tmp/k8s-manifests/
+
+    - name: Wait for db deployment rollout
+      ansible.builtin.command:
+        cmd: kubectl rollout status deployment/db -n todo --timeout=180s
+
+    - name: Wait for backend deployment rollout
+      ansible.builtin.command:
+        cmd: kubectl rollout status deployment/backend -n todo --timeout=180s
+
+    - name: Wait for frontend deployment rollout
+      ansible.builtin.command:
+        cmd: kubectl rollout status deployment/frontend -n todo --timeout=180s
+
+    - name: Show pods and services in todo namespace
+      ansible.builtin.command:
+        cmd: kubectl get pods,svc -n todo -o wide
+      register: todo_status
+      changed_when: false
+
+    - name: Print status
+      ansible.builtin.debug:
+        var: todo_status.stdout_lines

@@ -39,11 +39,58 @@
         replace: 'SystemdCgroup = true'
       notify: Restart containerd
 
+- name: Detect old Calico state and reset cluster if needed
+  hosts: k8s_cluster
+  become: yes
+
+  tasks:
+    - name: Check Calico CNI config on node
+      ansible.builtin.stat:
+        path: /etc/cni/net.d/10-calico.conflist
+      register: calico_cni_stat
+
+    - name: Detect calico-system namespace via API on control plane
+      ansible.builtin.command: >
+        kubectl --kubeconfig=/etc/kubernetes/admin.conf get ns calico-system
+      register: calico_ns_check
+      changed_when: false
+      failed_when: false
+      when: inventory_hostname in groups['control_plane']
+
+    - name: Set fact if cluster uses Calico
+      ansible.builtin.set_fact:
+        need_cni_switch: >-
+          {{ (calico_cni_stat.stat.exists) or (inventory_hostname in groups['control_plane'] and calico_ns_check.rc | default(1) == 0) }}
+      when: inventory_hostname in groups['control_plane']
+
+    - name: Propagate need_cni_switch fact to all nodes
+      ansible.builtin.set_fact:
+        need_cni_switch: "{{ hostvars[groups['control_plane'][0]]['need_cni_switch'] | default(false) }}"
+      when: inventory_hostname not in groups['control_plane']
+
+    - name: Reset Kubernetes and wipe old CNI/etcd if switching from Calico
+      ansible.builtin.shell: |
+        kubeadm reset -f || true
+        systemctl stop kubelet || true
+        rm -rf /etc/cni/net.d/* /var/lib/cni/* /etc/kubernetes/* /var/lib/kubelet/* || true
+        {% if inventory_hostname in groups['control_plane'] %}
+        rm -rf /var/lib/etcd/* || true
+        {% endif %}
+        systemctl restart containerd
+        systemctl restart kubelet || true
+      when: need_cni_switch | bool
+      changed_when: true
+
 - name: Initialize control plane
   hosts: control_plane
   become: yes
 
   tasks:
+    - name: Wait for containerd socket
+      ansible.builtin.wait_for:
+        path: /run/containerd/containerd.sock
+        timeout: 60
+
     - name: Run kubeadm init
       ansible.builtin.command: >
         kubeadm init
@@ -52,69 +99,43 @@
       args:
         creates: /etc/kubernetes/admin.conf
 
-- name: Install Calico CNI
+- name: Install Flannel CNI
   hosts: control_plane
   become: yes
   environment:
     KUBECONFIG: /etc/kubernetes/admin.conf
 
   tasks:
-    - name: Add Tigera Operator RBAC for admission policies (K8s 1.32+)
-      ansible.builtin.shell: |
-        cat <<'EOF' | kubectl apply -f -
-        apiVersion: rbac.authorization.k8s.io/v1
-        kind: ClusterRole
-        metadata:
-          name: tigera-operator-extra
-        rules:
-        - apiGroups: ["admissionregistration.k8s.io"]
-          resources:
-            - mutatingadmissionpolicies
-            - mutatingadmissionpolicybindings
-            - validatingadmissionpolicies
-            - validatingadmissionpolicybindings
-          verbs: ["create", "update", "delete", "get", "list", "watch"]
-        ---
-        apiVersion: rbac.authorization.k8s.io/v1
-        kind: ClusterRoleBinding
-        metadata:
-          name: tigera-operator-extra
-        roleRef:
-          apiGroup: rbac.authorization.k8s.io
-          kind: ClusterRole
-          name: tigera-operator-extra
-        subjects:
-        - kind: ServiceAccount
-          name: tigera-operator
-          namespace: tigera-operator
-        EOF
-
-    - name: Install Calico CRDs (Kubernetes 1.36+)
+    - name: Apply Flannel manifest
       ansible.builtin.command: >
-        kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/v3_projectcalico_org.yaml
-      register: calico_crd_result
-      failed_when: calico_crd_result.rc != 0 and 'AlreadyExists' not in calico_crd_result.stderr
+        kubectl apply -f https://github.com/flannel-io/flannel/releases/latest/download/kube-flannel.yml
 
-    - name: Install tigera-operator manifest
+    - name: Wait for Flannel pods to be Ready
       ansible.builtin.command: >
-        kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/tigera-operator.yaml
-      register: calico_operator_result
-      failed_when: calico_operator_result.rc != 0 and 'AlreadyExists' not in calico_operator_result.stderr
-
-    - name: Wait for Tigera operator CRDs to be registered
-      ansible.builtin.command: >
-        kubectl get crd installations.operator.tigera.io
-      register: tigera_crd_check
-      until: tigera_crd_check.rc == 0
-      retries: 30
-      delay: 10
+        kubectl wait --for=condition=Ready pods -l app=flannel -n kube-flannel --timeout=60s
+      register: flannel_wait
+      until: flannel_wait.rc == 0
+      retries: 8
+      delay: 30
       changed_when: false
 
-    - name: Install Calico custom resources with 10.244.0.0/16
-      ansible.builtin.shell: |
-        curl -fsSL https://raw.githubusercontent.com/projectcalico/calico/v3.33.1/manifests/custom-resources.yaml \
-        | sed 's|192.168.0.0/16|10.244.0.0/16|g' \
-        | kubectl apply -f -
+    - name: Wait for control-plane node Ready
+      ansible.builtin.command: >
+        kubectl wait --for=condition=Ready node --all --timeout=120s
+      register: node_wait
+      until: node_wait.rc == 0
+      retries: 5
+      delay: 20
+      changed_when: false
+
+    - name: Show pods in kube-system and kube-flannel
+      ansible.builtin.command: kubectl get pods -A -o wide
+      register: cluster_pods
+      changed_when: false
+
+    - name: Print cluster pods
+      ansible.builtin.debug:
+        var: cluster_pods.stdout_lines
 
 - name: Join worker nodes to cluster
   hosts: workers
@@ -130,18 +151,37 @@
       ansible.builtin.command: kubeadm token create --print-join-command
       register: join_cmd
       delegate_to: "{{ groups['control_plane'][0] }}"
-      run_once: true
-      when: not worker_kubelet_stat.stat.exists
-
-    - name: Debug join command
-      ansible.builtin.debug:
-        var: join_cmd
       when: not worker_kubelet_stat.stat.exists
 
     - name: Join worker to cluster
       ansible.builtin.command:
         argv: "{{ join_cmd.stdout.split() }}"
       when: not worker_kubelet_stat.stat.exists
+
+- name: Wait for all nodes Ready after join
+  hosts: control_plane
+  become: yes
+  environment:
+    KUBECONFIG: /etc/kubernetes/admin.conf
+
+  tasks:
+    - name: Wait for all nodes to be Ready
+      ansible.builtin.command: >
+        kubectl wait --for=condition=Ready nodes --all --timeout=60s
+      register: all_nodes_wait
+      until: all_nodes_wait.rc == 0
+      retries: 8
+      delay: 20
+      changed_when: false
+
+    - name: Show nodes
+      ansible.builtin.command: kubectl get nodes -o wide
+      register: nodes_status
+      changed_when: false
+
+    - name: Print nodes status
+      ansible.builtin.debug:
+        var: nodes_status.stdout_lines
 
 - name: Distribute kubeconfig to users on all nodes
   hosts: k8s_cluster
@@ -153,6 +193,7 @@
         src: /etc/kubernetes/admin.conf
       register: kubeconfig_data
       delegate_to: "{{ groups['control_plane'][0] }}"
+      delegate_facts: true
       run_once: true
 
     - name: Ensure .kube directories exist for users
