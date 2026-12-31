@@ -1,0 +1,2 @@
+kubeadm join 192.168.10.27:6443 --token vd3ph8.wx9zu76tx4hsa7n5 \
+	--discovery-token-ca-cert-hash sha256:49e78de379a188cb772f1dbf1e80112685d013e794711cdfc03b047a77a218d3 

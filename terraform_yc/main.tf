@@ -10,6 +10,7 @@ provider "yandex" {
   cloud_id = "b1g99dmjfjj6ckghn547"
   folder_id = "b1gvpss0vm7sugkp8gts"
   zone = "ru-central1-d" # Зона доступности по умолчанию
+  service_account_key_file = "${path.module}/key.json"
 }
 
 # Облачная сеть
@@ -39,6 +40,36 @@ resource "yandex_vpc_security_group" "ssh-sg" {
 
   ingress {
     protocol	= "TCP"
+    description = "K8s API"
+    v4_cidr_blocks = ["0.0.0.0/0"]
+    port	= 6443 
+  }
+
+  ingress {
+    protocol	= "TCP"
+    description = "K8s kubelet"
+    v4_cidr_blocks = ["0.0.0.0/0"]
+    port	= 10250 
+  }
+
+  ingress {
+    protocol	= "TCP"
+    description = "K8s NodePort"
+    v4_cidr_blocks = ["0.0.0.0/0"]
+    from_port	= 30000
+    to_port	= 32767 
+  }
+
+  ingress {
+    protocol	= "UDP"
+    description = "Calico VXLAN"
+    v4_cidr_blocks = ["0.0.0.0/0"]
+    port	= 4789 
+  }
+
+
+  ingress {
+    protocol	= "TCP"
     description = "SSH"
     v4_cidr_blocks = ["0.0.0.0/0"]
     port	= 22
@@ -57,7 +88,7 @@ resource "yandex_compute_disk" "boot-disk-cp" {
   type     = "network-hdd"
   zone     = "ru-central1-d"
   size     = "20"
-  image_id = "fd837n64isqsu1o0rqfn"
+  image_id = "fd83anp6cr7rbbs16uf6"
 }
 
 # Загрузочный диск для Worker (20 ГБ)
@@ -66,7 +97,7 @@ resource "yandex_compute_disk" "boot-disk-worker" {
   type     = "network-hdd"
   zone     = "ru-central1-a"
   size     = "20"
-  image_id = "fd837n64isqsu1o0rqfn" 
+  image_id = "fd83anp6cr7rbbs16uf6" 
 }
 
 # Виртуальная машина 1: Control Plane (2 vCPU, 4 ГБ RAM)
