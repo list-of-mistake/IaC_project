@@ -1,0 +1,6 @@
+*.retry
+.vault_pass
+
+*.tar.gz
+*.conf
+*.kube

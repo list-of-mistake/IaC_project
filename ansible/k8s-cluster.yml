@@ -207,6 +207,7 @@
         - debian
         - developer
         - admin
+        - devops
 
     - name: Copy kubeconfig to users
       ansible.builtin.copy:
@@ -219,3 +220,4 @@
         - debian
         - developer
         - admin
+        - devops

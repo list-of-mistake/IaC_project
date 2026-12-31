@@ -113,7 +113,8 @@ resource "yandex_compute_instance" "cp-vm" {
   zone = "ru-central1-d"
   resources {
     cores  = 2
-    memory = 4
+    core_fraction = 50
+    memory = 6
   }
   boot_disk {
     disk_id = yandex_compute_disk.boot-disk-cp.id
@@ -137,7 +138,8 @@ resource "yandex_compute_instance" "worker-vm" {
   zone = "ru-central1-a"
   resources {
     cores  = 2
-    memory = 4
+    core_fraction = 100
+    memory = 6
   }
   boot_disk {
     disk_id = yandex_compute_disk.boot-disk-worker.id

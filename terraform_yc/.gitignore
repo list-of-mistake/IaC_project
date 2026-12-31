@@ -1,11 +1,16 @@
 .terraform/
 .terraform.tfstate.lock.info
 crash.log
+*.tar.gz
+
+*.conf
+*.kube
 
 *.tfstate
 *.tfstate.*
 *.tfplan
-
+*.retry
+.vault
 *.tfvars
 *.json
 key.json

@@ -102,6 +102,7 @@
       loop:
         - { name: 'developer', groups: 'docker' }
         - { name: 'admin', groups: 'docker,sudo' }
+        - { name: 'devops', groups: 'docker,sudo' }
 
     # 8. Настройка беспарольного sudo для admin (по желанию, чтобы администратор мог управлять системой)
     - name: Configure passwordless sudo for admin
@@ -122,6 +123,7 @@
       loop:
         - developer
         - admin
+        - devops
 
     - name: Add authorized SSH key for developer and admin
       authorized_key:
@@ -131,6 +133,7 @@
       loop:
         - developer
         - admin
+        - devops
 
 
  # 10. Подготовкакаталога .kube и копирование kubeconfig (выполнится, когда K8S будет установлен)
@@ -149,6 +152,7 @@
       loop:
         - developer
         - admin
+        - devops
       when: kubeconfig_stat.stat.exists
 
     - name: Copy kubeconfig to developer and admin
@@ -162,6 +166,7 @@
       loop:
         - developer
         - admin
+        - devops
       when: kubeconfig_stat.stat.exists
 
     - name: Disable swap immediately
